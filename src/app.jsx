@@ -3504,6 +3504,47 @@ function App() {
           {soldOutTiles(Object.values(byType).flat().filter((p) => stockOf(p.id) <= 0))}
 
           {basketPanel}
+
+          {/* Sales typed in today outside a market, newest first, so a sale to
+              a friend can be checked right here (market sales show on the
+              market screen). Two taps on × delete a wrong one. */}
+          {(() => {
+            const todayKey = dayKey(Date.now());
+            const todaySales = data.sales.filter((s) => !s.marketId && dayKey(s.ts) === todayKey).sort((a, b) => b.ts - a.ts);
+            const folded = foldSales(todaySales);
+            return (
+              <>
+                <hr className="rule" />
+                <div className="cap">Today's sales</div>
+                {todaySales.length === 0 && <div className="empty">Nothing sold today yet.</div>}
+                {folded.shown.map((s) => (
+                  <div className="row" key={s.id}>
+                    <div className="grow">
+                      <div className="t">
+                        {s.pid === TIP_PID ? "Tip" : `${s.qty}× ${s.name}`}
+                        {s.mode === "gift" ? " · gift" : s.price < s.list ? " · reduced" : ""}
+                      </div>
+                      <div className="s">
+                        {timeStr(s.ts)} · {s.account}
+                        {s.location ? ` · ${s.location}` : ""}
+                        {s.note ? ` · ${s.note}` : ""}
+                      </div>
+                    </div>
+                    <div className="v">{money(s.qty * s.price)}</div>
+                    <button
+                      className={armed === s.ticket ? "armed" : "x"}
+                      onClick={() => arm(s.ticket, () => deleteTicket(s.ticket))}
+                      aria-label="Delete this sale"
+                    >
+                      {armed === s.ticket ? "Delete?" : "×"}
+                    </button>
+                  </div>
+                ))}
+                {salesToggle(folded.hidden)}
+                <div className="cap mt8">Older days: Report tab.</div>
+              </>
+            );
+          })()}
         </>
       )}
 
