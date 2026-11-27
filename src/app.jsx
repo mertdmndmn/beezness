@@ -1919,10 +1919,14 @@ function App() {
   // Money someone paid out of their own pocket for the business (a machine,
   // jars, a stand fee). Beezness owes it back until it's marked paid back.
   const addExpense = () => {
-    const amt = parseFloat(String(expDraft.amount).replace(",", "."));
-    const paidBy = expDraft.paidBy.trim();
-    const what = expDraft.what.trim();
-    if (isNaN(amt) || amt <= 0 || !paidBy || !what || expensesReady !== true) return;
+    // Swiss ways of writing money: "1'200.50", "12.-", "CHF 12,50".
+    const amt = parseFloat(String(expDraft.amount).replace(/[^\d.,-]/g, "").replace(/\.-$/, "").replace(",", "."));
+    const paidBy = (expDraft.paidBy || "").trim();
+    const what = (expDraft.what || "").trim();
+    // Say what's missing instead of the button quietly doing nothing.
+    const missing = [!paidBy && "who paid", !what && "what it was for", !(amt > 0) && "the amount in CHF"].filter(Boolean);
+    if (missing.length) return setExpDraft({ ...expDraft, error: `Add ${missing.join(", ")}.` });
+    if (expensesReady !== true) return setExpDraft({ ...expDraft, error: "Not connected yet, try again in a moment." });
     const today = new Date();
     const picked = expDraft.date ? new Date(`${expDraft.date}T12:00:00`) : today;
     const ts = picked.toDateString() === today.toDateString() ? Date.now() : picked.getTime();
@@ -4339,7 +4343,7 @@ function App() {
               <input
                 list="expense-payers"
                 value={expDraft.paidBy}
-                onChange={(e) => setExpDraft({ ...expDraft, paidBy: e.target.value })}
+                onChange={(e) => setExpDraft({ ...expDraft, error: null, paidBy: e.target.value })}
                 placeholder="Who paid"
                 style={{ width: "100%", marginBottom: 7, fontFamily: "'Barlow',sans-serif" }}
               />
@@ -4350,7 +4354,7 @@ function App() {
               </datalist>
               <input
                 value={expDraft.what}
-                onChange={(e) => setExpDraft({ ...expDraft, what: e.target.value })}
+                onChange={(e) => setExpDraft({ ...expDraft, error: null, what: e.target.value })}
                 placeholder="What for, e.g. honey extractor"
                 style={{ width: "100%", marginBottom: 7, fontFamily: "'Barlow',sans-serif" }}
               />
@@ -4358,19 +4362,19 @@ function App() {
                 <input
                   inputMode="decimal"
                   value={expDraft.amount}
-                  onChange={(e) => setExpDraft({ ...expDraft, amount: e.target.value })}
+                  onChange={(e) => setExpDraft({ ...expDraft, error: null, amount: e.target.value })}
                   placeholder="CHF"
                   style={{ width: 100 }}
                 />
                 <input
                   type="date"
                   value={expDraft.date}
-                  onChange={(e) => setExpDraft({ ...expDraft, date: e.target.value })}
+                  onChange={(e) => setExpDraft({ ...expDraft, error: null, date: e.target.value })}
                   style={{ flex: 1, minWidth: 0, fontFamily: "'Barlow',sans-serif" }}
                 />
               </div>
               {costMarketsReady && (
-                <select value={expDraft.market || ""} onChange={(e) => setExpDraft({ ...expDraft, market: e.target.value })} style={{ width: "100%", marginTop: 7 }}>
+                <select value={expDraft.market || ""} onChange={(e) => setExpDraft({ ...expDraft, error: null, market: e.target.value })} style={{ width: "100%", marginTop: 7 }}>
                   <option value="">Not for a market</option>
                   {[...new Set(reportMarkets.map((m) => m.name))].map((n) => (
                     <option key={n} value={n}>
@@ -4378,6 +4382,11 @@ function App() {
                     </option>
                   ))}
                 </select>
+              )}
+              {expDraft.error && (
+                <div className="s" style={{ marginTop: 7, color: "var(--clay)", fontWeight: 600 }}>
+                  {expDraft.error}
+                </div>
               )}
               <div className="payrow">
                 <button
