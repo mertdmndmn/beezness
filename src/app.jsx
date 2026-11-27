@@ -560,6 +560,8 @@ function App() {
   const [receipt, setReceipt] = useState(null);
   const [toast, setToast] = useState(null);
   const [reportDay, setReportDay] = useState(() => dayKey(Date.now()));
+  // Day shown in the Sell tab's sales list (a dayKey).
+  const [sellDay, setSellDay] = useState(() => dayKey(Date.now()));
   const [reportLoc, setReportLoc] = useState("all");
   const [statsMarket, setStatsMarket] = useState("all");
   const [adminOpen, setAdminOpen] = useState([]); // product types expanded in Admin
@@ -3505,18 +3507,39 @@ function App() {
 
           {basketPanel}
 
-          {/* Sales typed in today outside a market, newest first, so a sale to
-              a friend can be checked right here (market sales show on the
-              market screen). Two taps on × delete a wrong one. */}
+          {/* Sales of one day, newest first, so a quick sale (say a jar to a
+              friend) can be checked right here. ‹ › step through the days
+              that had sales; tapping the date jumps back to today. Two taps
+              on × delete a wrong one. */}
           {(() => {
             const todayKey = dayKey(Date.now());
-            const todaySales = data.sales.filter((s) => !s.marketId && dayKey(s.ts) === todayKey).sort((a, b) => b.ts - a.ts);
-            const folded = foldSales(todaySales);
+            const days = [...new Set([todayKey, ...saleDays])].sort((a, b) => new Date(b) - new Date(a));
+            const at = Math.max(0, days.indexOf(sellDay));
+            const shownDay = days[at];
+            const daySales = data.sales.filter((s) => dayKey(s.ts) === shownDay).sort((a, b) => b.ts - a.ts);
+            const folded = foldSales(daySales);
+            const dayTotal = daySales.reduce((sum, x) => sum + x.qty * x.price, 0);
+            const label =
+              shownDay === todayKey
+                ? "Today's sales"
+                : new Date(shownDay).toLocaleDateString([], { weekday: "short", day: "numeric", month: "long" });
             return (
               <>
                 <hr className="rule" />
-                <div className="cap">Today's sales</div>
-                {todaySales.length === 0 && <div className="empty">Nothing sold today yet.</div>}
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <button className="ghost tiny" disabled={at >= days.length - 1} onClick={() => setSellDay(days[at + 1])} aria-label="Earlier day">
+                    ‹
+                  </button>
+                  <button className="x" style={{ flex: 1, fontSize: 15, fontWeight: 600, padding: 0, color: "inherit" }} onClick={() => setSellDay(todayKey)}>
+                    {label}
+                  </button>
+                  <button className="ghost tiny" disabled={at <= 0} onClick={() => setSellDay(days[at - 1])} aria-label="Later day">
+                    ›
+                  </button>
+                </div>
+                <div className="cap mt8">
+                  {daySales.length === 0 ? "Nothing sold this day." : `${unitsOf(daySales)} sold · CHF ${money(dayTotal)}`}
+                </div>
                 {folded.shown.map((s) => (
                   <div className="row" key={s.id}>
                     <div className="grow">
@@ -3526,7 +3549,7 @@ function App() {
                       </div>
                       <div className="s">
                         {timeStr(s.ts)} · {s.account}
-                        {s.location ? ` · ${s.location}` : ""}
+                        {s.market ? ` · ${s.market}` : s.location ? ` · ${s.location}` : ""}
                         {s.note ? ` · ${s.note}` : ""}
                       </div>
                     </div>
@@ -3541,7 +3564,6 @@ function App() {
                   </div>
                 ))}
                 {salesToggle(folded.hidden)}
-                <div className="cap mt8">Older days: Report tab.</div>
               </>
             );
           })()}
