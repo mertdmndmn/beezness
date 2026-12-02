@@ -9,7 +9,20 @@ const SUPABASE_URL = "https://biwrbrlsgurqnckzigjg.supabase.co";
 const SUPABASE_ANON_KEY =
   "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJpd3JicmxzZ3VycW5ja3ppZ2pnIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODg1MDk2NTcsImV4cCI6MjEwNDA4NTY1N30.gopwHPQWqajYhJT9PQPZKKqAd7-qzaZEqBRT358Y8Dc";
 
+// A request that never finishes (bad signal, phone locked mid-send) would
+// hold up every sale queued behind it, so each one gives up after a minute.
+function fetchWithTimeout(url, opts = {}) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 60000);
+  if (opts.signal) {
+    if (opts.signal.aborted) ctl.abort();
+    else opts.signal.addEventListener("abort", () => ctl.abort());
+  }
+  return fetch(url, { ...opts, signal: ctl.signal }).finally(() => clearTimeout(timer));
+}
+
 const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+  global: { fetch: fetchWithTimeout },
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
 
@@ -267,7 +280,11 @@ function saveCache(data) {
     } catch {}
   }
 }
+// Kept in memory only when the phone's storage is full, so an unsent sale
+// still goes out as long as the app stays open.
+let unsavedOutbox = null;
 function loadOutbox() {
+  if (unsavedOutbox) return unsavedOutbox.slice();
   try {
     const raw = localStorage.getItem(OUTBOX_KEY);
     return raw ? JSON.parse(raw) : [];
@@ -276,9 +293,25 @@ function loadOutbox() {
   }
 }
 function saveOutbox(list) {
+  const text = JSON.stringify(list);
   try {
-    localStorage.setItem(OUTBOX_KEY, JSON.stringify(list));
+    localStorage.setItem(OUTBOX_KEY, text);
+    unsavedOutbox = null;
+    return;
   } catch {}
+  // Full: unsent sales matter more than the cached copy, whose photos are
+  // the bulk of it and come back from the server.
+  try {
+    const cache = loadCache();
+    if (cache) {
+      const designs = (cache.designs || []).map((d) => ({ ...d, photo: "" }));
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ ...cache, designs }));
+    }
+    localStorage.setItem(OUTBOX_KEY, text);
+    unsavedOutbox = null;
+  } catch {
+    unsavedOutbox = list;
+  }
 }
 function loadFailedOutbox() {
   try {
@@ -343,7 +376,9 @@ async function flushOutbox() {
       try {
         await applyOp(op);
       } catch (err) {
-        if (err && err.code) {
+        // An expired sign-in or a timed-out request is worth retrying.
+        const retryable = /^PGRST30/.test(err?.code || "") || /abort|timeout|failed to fetch/i.test(`${err?.code || ""} ${err?.message || ""}`);
+        if (err && err.code && !retryable) {
           // The server actually answered and rejected this write (bad
           // foreign key, RLS, stale id from a since-replaced project) —
           // retrying changes nothing, and leaving it at the head of the
@@ -764,6 +799,29 @@ function App() {
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, [Boolean(session)]);
 
+  // ---- sign-in retry: opened with no signal, the first silent sign-in
+  // fails; without another try nothing would be sent until a reopen ----
+  useEffect(() => {
+    if (!authReady || session) return;
+    let busy = false;
+    const retry = async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const { data: cur } = await supabase.auth.getSession();
+        if (cur.session) setSession(cur.session);
+        else await supabase.auth.signInAnonymously();
+      } catch {}
+      busy = false;
+    };
+    window.addEventListener("online", retry);
+    const interval = setInterval(retry, 15000);
+    return () => {
+      window.removeEventListener("online", retry);
+      clearInterval(interval);
+    };
+  }, [authReady, Boolean(session)]);
+
   // ---- outbox retry loop ----
   useEffect(() => {
     if (!session) return;
@@ -827,7 +885,7 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    if (updateReady && cart.length === 0) window.location.reload();
+    if (updateReady && cart.length === 0 && !unsavedOutbox) window.location.reload();
   }, [updateReady, cart.length]);
 
   // ---- realtime: other phones' changes land here without a refresh.
