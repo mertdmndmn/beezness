@@ -377,8 +377,21 @@ function removeById(list, id) {
   return list.filter((x) => x.id !== id);
 }
 
+// The server sends at most 1000 rows per request, so read page by page:
+// otherwise sales past the first 1000 silently never reach other phones.
+const PAGE = 1000;
+async function fetchTable(table) {
+  const rows = new Map(); // by id: a row can shift onto the next page mid-read
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase.from(table).select("*").order("id").range(from, from + PAGE - 1);
+    if (error) return { data: null, error };
+    data.forEach((r) => rows.set(r.id, r));
+    if (data.length < PAGE) return { data: [...rows.values()], error: null };
+  }
+}
+
 async function fetchAll() {
-  const results = await Promise.all(TABLES.map((t) => supabase.from(t).select("*")));
+  const results = await Promise.all(TABLES.map(fetchTable));
   const out = { missing: [] };
   TABLES.forEach((t, i) => {
     const r = results[i];
