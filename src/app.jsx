@@ -45,6 +45,7 @@ const MY_NAME_KEY = "honey-till-my-name";
 const MISSING_KEY = "honey-till-missing-tables";
 
 const PRODUCT_TYPES = ["Honey", "Candle", "Lip balm", "Other"];
+const NEW_GROUP = "__new_group__"; // the "New group…" choice in group menus
 const PAYMENT_METHODS = ["TWINT", "Cash", "Bank transfer"];
 
 const uid = () =>
@@ -151,13 +152,15 @@ const sizeKey = (name) =>
     // "1 L" is a volume, not a size.
     /\d\s?$/.test(str.slice(0, i)) ? m : String(LETTER_SIZES.indexOf(m) + 1)
   );
-// Type comes first, in PRODUCT_TYPES order, so honey always leads.
+// Type comes first, in PRODUCT_TYPES order, so honey always leads. Groups the
+// user made up (e.g. "Biscotti") come after those, just before "Other".
 const typeRank = (t) => {
   const i = PRODUCT_TYPES.indexOf(t);
-  return i === -1 ? PRODUCT_TYPES.length : i;
+  return i === -1 ? PRODUCT_TYPES.length - 1.5 : i;
 };
 const byName = (a, b) =>
   typeRank(a.type) - typeRank(b.type) ||
+  (a.type || "").localeCompare(b.type || "") ||
   sizeKey(a.name).localeCompare(sizeKey(b.name), undefined, { numeric: true, sensitivity: "base" });
 
 // Products that share a name apart from their size ("Castagno 250 g",
@@ -566,6 +569,8 @@ function App() {
   const [statsMarket, setStatsMarket] = useState("all");
   const [adminOpen, setAdminOpen] = useState([]); // product types expanded in Admin
   const openAdminType = (t) => setAdminOpen((o) => (o.includes(t) ? o : [...o, t]));
+  const [newProduct, setNewProduct] = useState(null); // Admin's add form: { name, type, group }
+  const [newGroup, setNewGroup] = useState(null); // moving a product to a new group: { pid, name }
   const [statsView, setStatsView] = useState("chart"); // "chart" | "list"
   const [statsSection, setStatsSection] = useState("products"); // products | markets | when | customers
   const [statsRange, setStatsRange] = useState("all"); // all | 30 | 90 | year | custom
@@ -1024,6 +1029,21 @@ function App() {
     [...data.products].sort(byName).forEach((p) => (m[p.type] = m[p.type] || []).push(p));
     return m;
   }, [data.products]);
+
+  const productTypes = useMemo(() => {
+    const own = [...new Set(data.products.map((p) => p.type))].filter((t) => t && !PRODUCT_TYPES.includes(t));
+    return [...PRODUCT_TYPES, ...own].sort((a, b) => typeRank(a) - typeRank(b) || a.localeCompare(b));
+  }, [data.products]);
+  // A typed group name, reusing an existing group if it's the same word.
+  const groupNamed = (text) => {
+    const t = text.trim();
+    return productTypes.find((x) => x.toLowerCase() === t.toLowerCase()) || t;
+  };
+
+  const setProductType = (id, type) => {
+    openAdminType(type);
+    save({ products: data.products.map((x) => (x.id === id ? { ...x, type } : x)) }, [{ table: "products", type: "update", id, row: { type } }]);
+  };
 
   const noteSuggestions = useMemo(
     () => [...new Set(data.sales.map((s) => s.note).filter(Boolean))].slice(0, 40),
@@ -4839,18 +4859,18 @@ function App() {
               <div className="prod-line">
                 <select
                   value={p.type}
-                  onChange={(e) =>
-                    openAdminType(e.target.value) ||
-                    save({ products: data.products.map((x) => (x.id === p.id ? { ...x, type: e.target.value } : x)) }, [
-                      { table: "products", type: "update", id: p.id, row: { type: e.target.value } },
-                    ])
-                  }
+                  onChange={(e) => {
+                    if (e.target.value === NEW_GROUP) return setNewGroup({ pid: p.id, name: "" });
+                    setNewGroup(null);
+                    setProductType(p.id, e.target.value);
+                  }}
                 >
-                  {PRODUCT_TYPES.map((t) => (
+                  {productTypes.map((t) => (
                     <option key={t}>{t}</option>
                   ))}
+                  <option value={NEW_GROUP}>New group…</option>
                 </select>
-                <span className="lbl">{stockOf(p.id) <= 3 ? <span className="lowtag">Low</span> : "Jars"}</span>
+                <span className="lbl">{stockOf(p.id) <= 3 ? <span className="lowtag">Low</span> : p.type === "Honey" ? "Jars" : "Stock"}</span>
                 <EditableField
                   mono
                   cls="mini"
@@ -4892,6 +4912,30 @@ function App() {
                   </button>
                 )}
               </div>
+              {newGroup && newGroup.pid === p.id && (
+                <div className="payrow">
+                  <input
+                    autoFocus
+                    value={newGroup.name}
+                    onChange={(e) => setNewGroup({ ...newGroup, name: e.target.value })}
+                    placeholder="Group name, e.g. Biscotti"
+                    style={{ flex: 1, minWidth: 0 }}
+                  />
+                  <button
+                    className="ghost solid"
+                    disabled={!newGroup.name.trim()}
+                    onClick={() => {
+                      setProductType(p.id, groupNamed(newGroup.name));
+                      setNewGroup(null);
+                    }}
+                  >
+                    Move
+                  </button>
+                  <button className="ghost tiny" aria-label="Cancel" onClick={() => setNewGroup(null)}>
+                    ×
+                  </button>
+                </div>
+              )}
               {(() => {
                 const last = data.batches
                   .filter((b) => b.pid === p.id && b.note === "bottled" && Date.now() - b.ts < 24 * 3600 * 1000)
@@ -5022,16 +5066,61 @@ function App() {
               Photos for products (e.g. candle designs) aren't set up on the server yet. Run the designs part of supabase/schema.sql in Supabase, then reopen the app.
             </div>
           )}
-          <button
-            className="ghost solid mt14"
-            onClick={() => {
-              const row = { id: uid(), name: "New product", type: "Honey", price: Object.fromEntries(data.locations.map((l) => [l.id, 0])) };
-              save({ products: [...data.products, row] }, [{ table: "products", type: "insert", id: row.id, row }]);
-              openAdminType(row.type);
-            }}
-          >
-            Add product
-          </button>
+          {!newProduct ? (
+            <button className="ghost solid mt14" onClick={() => setNewProduct({ name: "", type: NEW_GROUP, group: "" })}>
+              Add product
+            </button>
+          ) : (
+            <div className="settle mt14">
+              <div className="lbl">Product name</div>
+              <input
+                autoFocus
+                value={newProduct.name}
+                onChange={(e) => setNewProduct({ ...newProduct, name: e.target.value })}
+                placeholder="e.g. Biscotti"
+                style={{ width: "100%", margin: "4px 0 10px" }}
+              />
+              <div className="lbl">Group</div>
+              <select
+                value={newProduct.type}
+                onChange={(e) => setNewProduct({ ...newProduct, type: e.target.value })}
+                style={{ width: "100%", marginTop: 4 }}
+              >
+                <option value={NEW_GROUP}>New group</option>
+                {productTypes.map((t) => (
+                  <option key={t}>{t}</option>
+                ))}
+              </select>
+              {newProduct.type === NEW_GROUP && (
+                <input
+                  value={newProduct.group}
+                  onChange={(e) => setNewProduct({ ...newProduct, group: e.target.value })}
+                  placeholder={newProduct.name.trim() ? `Group name (blank = ${newProduct.name.trim()})` : "Group name (blank = same as product)"}
+                  aria-label="New group name"
+                  style={{ width: "100%", marginTop: 8 }}
+                />
+              )}
+              <div className="payrow">
+                <button
+                  className="ghost solid grow"
+                  disabled={!newProduct.name.trim()}
+                  onClick={() => {
+                    const name = newProduct.name.trim();
+                    const type = newProduct.type === NEW_GROUP ? groupNamed(newProduct.group.trim() || name) : newProduct.type;
+                    const row = { id: uid(), name, type, price: Object.fromEntries(data.locations.map((l) => [l.id, 0])) };
+                    save({ products: [...data.products, row] }, [{ table: "products", type: "insert", id: row.id, row }]);
+                    openAdminType(type);
+                    setNewProduct(null);
+                  }}
+                >
+                  Add
+                </button>
+                <button className="ghost" onClick={() => setNewProduct(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
 
           <hr className="rule" />
           <h2>Places</h2>
