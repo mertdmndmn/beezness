@@ -292,7 +292,9 @@ function loadOutbox() {
     return [];
   }
 }
+let outboxVersion = 0; // changes whenever something is queued or sent
 function saveOutbox(list) {
+  outboxVersion++;
   const text = JSON.stringify(list);
   try {
     localStorage.setItem(OUTBOX_KEY, text);
@@ -818,6 +820,36 @@ function App() {
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [Boolean(session)]);
+
+  // ---- fresh copy every minute while the app is on screen, so a load that
+  // failed, or a live update that never arrived, fixes itself ----
+  useEffect(() => {
+    if (!session) return;
+    let busy = false;
+    let cancelled = false;
+    const refresh = async () => {
+      if (busy || document.visibilityState !== "visible") return;
+      busy = true;
+      const before = outboxVersion;
+      try {
+        const server = await fetchAll();
+        // Something was sold or sent meanwhile: this copy may lack it, so
+        // leave it for the next round.
+        if (!cancelled && before === outboxVersion) {
+          applyServer(server);
+          setMissingTables(server.missing);
+        }
+      } catch {}
+      busy = false;
+    };
+    const interval = setInterval(refresh, 60000);
+    window.addEventListener("online", refresh);
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      window.removeEventListener("online", refresh);
+    };
   }, [Boolean(session)]);
 
   // ---- sign-in retry: opened with no signal, the first silent sign-in
