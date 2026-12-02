@@ -372,7 +372,13 @@ async function flushOutbox() {
     for (;;) {
       const q = loadOutbox();
       if (!q.length) break;
-      const op = q[0];
+      // Without a sign-in the server refuses inserts and silently ignores
+      // updates, so keep everything queued until there is one.
+      const { data: auth } = await supabase.auth.getSession();
+      if (!auth?.session) break;
+      // Sales go first (they depend on nothing else), so a big photo that
+      // can't get through never holds up the money.
+      const op = q.find((o) => o.table === "sales" && o.type === "insert") || q[0];
       try {
         await applyOp(op);
       } catch (err) {
@@ -399,6 +405,21 @@ async function flushOutbox() {
   } finally {
     flushing = false;
   }
+}
+
+// Sales the server once refused (e.g. sent while signed out) get another try
+// each time the app opens, ahead of anything queued since. Sending the same
+// sale twice is harmless: it has the same id.
+function requeueFailedSales() {
+  const failed = loadFailedOutbox();
+  const again = failed.filter((o) => o.table === "sales" && o.type === "insert");
+  if (!again.length) return;
+  const q = loadOutbox();
+  const queued = new Set(q.map((o) => o.opId));
+  // Queue first, then un-park, so a crash in between can't lose a sale.
+  saveOutbox([...again.filter((o) => !queued.has(o.opId)).map(({ error, code, failedAt, ...op }) => op), ...q]);
+  saveFailedOutbox(failed.filter((o) => !again.includes(o)));
+  notifyOutbox();
 }
 
 function mergeById(list, row) {
@@ -825,6 +846,7 @@ function App() {
   // ---- outbox retry loop ----
   useEffect(() => {
     if (!session) return;
+    requeueFailedSales();
     flushOutbox();
     const onOnline = () => flushOutbox();
     window.addEventListener("online", onOnline);
