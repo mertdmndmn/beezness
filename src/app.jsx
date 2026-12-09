@@ -459,6 +459,10 @@ async function fetchAll() {
     }
     out[t] = r.data || [];
   });
+  // Rows arrive in id order, which put newer locations (e.g. Olma) ahead of
+  // the originals: keep Ticino, then Luzern, first; the rest after, by name.
+  const locRank = (l) => (l.id === "loc-ti" ? 0 : l.id === "loc-lu" ? 1 : 2);
+  out.locations.sort((a, b) => locRank(a) - locRank(b) || String(a.name).localeCompare(String(b.name)));
   // Newer columns that unlock photos shared by a whole product type and
   // stock counted per design. A select of a missing column errors, so
   // probe them rather than guess from (possibly empty) rows.
